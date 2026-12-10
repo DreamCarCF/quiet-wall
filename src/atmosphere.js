@@ -79,6 +79,30 @@
     return 'off';
   }
 
+  function skyQuery(code) {
+    const c = Number(code);
+    if ([71, 73, 75, 77, 85, 86].includes(c)) return 'snow landscape';
+    if (c >= 95) return 'thunderstorm clouds';
+    if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return 'rain landscape';
+    if (c === 45 || c === 48) return 'foggy landscape';
+    if (c === 0) return 'clear blue sky landscape';
+    if (c === 1) return 'sunny clouds landscape';
+    if (c === 2 || c === 3) return 'overcast sky landscape';
+    if (!Number.isFinite(c)) return '';
+    return 'quiet sky landscape';
+  }
+
+  function skyTone(code) {
+    const c = Number(code);
+    if ([71, 73, 75, 77, 85, 86].includes(c)) return 'snow';
+    if (c >= 95) return 'storm';
+    if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return 'rain';
+    if (c === 45 || c === 48) return 'fog';
+    if (c === 0 || c === 1) return 'clear';
+    if (c === 2 || c === 3) return 'cloud';
+    return '';
+  }
+
   function resolve(choice, weather, date) {
     const picked = effects.includes(choice) ? choice : 'auto';
     if (picked !== 'auto') return picked;
@@ -164,5 +188,5 @@
     }
   }
 
-  return {choices, effectChoice, label, describeCode, suggestedEffect, resolve, intensity, pour, parseForecast, forecastURL, fetchWeather};
+  return {choices, effectChoice, label, describeCode, suggestedEffect, resolve, intensity, pour, parseForecast, forecastURL, fetchWeather, skyQuery, skyTone};
 });

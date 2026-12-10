@@ -20,6 +20,7 @@
     const splashes = [];
     const beads = [];
     const drips = [];
+    const falls = [];
     const flakes = [];
     const leaves = [];
     const motes = [];
@@ -78,6 +79,7 @@
       splashes.length = 0;
       beads.length = 0;
       drips.length = 0;
+      falls.length = 0;
       flakes.length = 0;
       leaves.length = 0;
       motes.length = 0;
@@ -167,7 +169,13 @@
 
     function pushGround(role, x, y, w) {
       const prev = takeGround(role, x, y, w);
-      return {role, x, y, w, cells: cellsAlong(x, Math.max(8, w), prev)};
+      return {
+        role, x, y, w,
+        cells: cellsAlong(x, Math.max(8, w), prev),
+        leftLip: prev ? prev.leftLip || 0 : 0,
+        rightLip: prev ? prev.rightLip || 0 : 0,
+        snowWait: prev && prev.snowWait ? prev.snowWait : rand(2.2, 6)
+      };
     }
 
     function rebuildGrounds() {
@@ -198,6 +206,7 @@
 
     function addPile(ground, x, amount, kind) {
       if (!ground) return;
+      if (ground.role === 'win-top') return addLedge(ground, x, amount, kind);
       let best = ground.cells[0];
       let dist = Infinity;
       for (const cell of ground.cells) {
@@ -209,6 +218,155 @@
       const before = best.mass;
       best.mass = Math.min(limit, before + amount);
       if (before < limit && best.mass >= limit) spill(best.x, ground.y, kind);
+    }
+
+    function addLedge(ground, x, amount, kind) {
+      const cells = ground.cells;
+      if (!cells.length || amount <= 0) return;
+      const limit = pileLimit(kind);
+      let index = 0;
+      let dist = Infinity;
+      for (let i = 0; i < cells.length; i++) {
+        const gap = Math.abs(cells[i].x - x);
+        if (gap < dist) { dist = gap; index = i; }
+      }
+      const room = Math.max(0, limit - cells[index].mass);
+      const take = Math.min(room, amount);
+      cells[index].mass += take;
+      let pool = amount - take;
+      let left = index;
+      let right = index;
+      while (pool > 0.0001 && (left > 0 || right < cells.length - 1)) {
+        const canLeft = left > 0;
+        const canRight = right < cells.length - 1;
+        const share = pool / ((canLeft ? 1 : 0) + (canRight ? 1 : 0));
+        let used = 0;
+        if (canLeft) {
+          left -= 1;
+          const space = Math.max(0, limit - cells[left].mass);
+          const bite = Math.min(space, share);
+          cells[left].mass += bite;
+          used += bite;
+        }
+        if (canRight) {
+          right += 1;
+          const space = Math.max(0, limit - cells[right].mass);
+          const bite = Math.min(space, share);
+          cells[right].mass += bite;
+          used += bite;
+        }
+        if (used <= 0.0001) break;
+        pool -= used;
+      }
+      if (pool > 0) {
+        ground.leftLip = (ground.leftLip || 0) + pool * 0.5;
+        ground.rightLip = (ground.rightLip || 0) + pool * 0.5;
+      }
+    }
+
+    function ledgeMark(kind) { return kind === 'snow' ? 2.8 : 1.7; }
+
+    function ledgeFull(ground, kind) {
+      const mark = ledgeMark(kind);
+      let peak = 0;
+      let loaded = 0;
+      for (const cell of ground.cells) {
+        if (cell.mass > peak) peak = cell.mass;
+        if (cell.mass >= mark * 0.55) loaded += 1;
+      }
+      return peak >= mark && loaded >= Math.min(ground.cells.length, 3);
+    }
+
+    function levelLedge(ground) {
+      const cells = ground.cells;
+      for (let i = 0; i < cells.length - 1; i++) {
+        const flow = (cells[i].mass - cells[i + 1].mass) * 0.05;
+        cells[i].mass -= flow;
+        cells[i + 1].mass += flow;
+      }
+    }
+
+    function bleedToEaves(ground, kind) {
+      const mark = ledgeMark(kind);
+      for (const cell of ground.cells) {
+        const extra = cell.mass - mark;
+        if (extra <= 0.04) continue;
+        const flow = extra * 0.018;
+        cell.mass -= flow;
+        ground.leftLip = Math.min(5, (ground.leftLip || 0) + flow * 0.5);
+        ground.rightLip = Math.min(5, (ground.rightLip || 0) + flow * 0.5);
+      }
+    }
+
+    function shaveEnd(ground, side, amount) {
+      const cells = ground.cells;
+      const indexes = side === 'left'
+        ? [0, 1, 2]
+        : [cells.length - 1, cells.length - 2, cells.length - 3];
+      let left = amount;
+      for (const index of indexes) {
+        const cell = cells[index];
+        if (!cell || left <= 0) break;
+        const take = Math.min(cell.mass * 0.62, left);
+        cell.mass = Math.max(0, cell.mass - take);
+        left -= take;
+      }
+    }
+
+    function edgePoint(ground, side) {
+      const dir = side === 'left' ? -1 : 1;
+      const x = side === 'left' ? ground.x : ground.x + ground.w;
+      return {x: x + dir * 4, y: ground.y + 14, dir};
+    }
+
+    function spawnStream(ground, side) {
+      if (falls.length > 170) return;
+      const tip = edgePoint(ground, side);
+      falls.push({
+        x: tip.x + tip.dir * rand(0, 3),
+        y: tip.y,
+        vx: tip.dir * rand(16, 42),
+        vy: rand(18, 48),
+        r: rand(1.25, 2.35),
+        kind: 'rain',
+        mode: 'stream',
+        seed: rand(0, 10),
+        skipY: ground.y
+      });
+    }
+
+    function spawnChunk(ground, side) {
+      if (falls.length > 150) return;
+      const tip = edgePoint(ground, side);
+      const r = rand(11, 18);
+      falls.push({
+        x: tip.x - tip.dir * rand(2, 10),
+        y: ground.y - rand(1, 4),
+        vx: tip.dir * rand(12, 38),
+        vy: rand(6, 28),
+        r,
+        kind: 'snow',
+        mode: 'chunk',
+        rot: rand(-0.5, 0.5),
+        vr: rand(-1.6, 1.6),
+        seed: rand(0, 10),
+        skipY: ground.y
+      });
+      for (let i = 0; i < 4; i++) {
+        falls.push({
+          x: tip.x + rand(-8, 8),
+          y: ground.y + rand(-2, 6),
+          vx: tip.dir * rand(10, 48) + rand(-16, 16),
+          vy: rand(-8, 36),
+          r: rand(1.5, 3.1),
+          kind: 'snow',
+          mode: 'crumb',
+          seed: rand(0, 10),
+          skipY: ground.y
+        });
+      }
+      shaveEnd(ground, side, rand(4.5, 9));
+      splash(tip.x, ground.y, 'snow');
     }
 
     function crossed(x, y0, y1) {
@@ -468,6 +626,168 @@
       }
     }
 
+    function crossedBelow(x, y0, y1, skipY) {
+      let best = null;
+      for (const ground of grounds) {
+        if (ground.role === 'win-bottom') continue;
+        if (Math.abs(ground.y - skipY) < 12) continue;
+        if (x < ground.x - 8 || x > ground.x + ground.w + 8) continue;
+        if (y0 < ground.y && y1 >= ground.y && (!best || ground.y < best.y)) best = ground;
+      }
+      return best;
+    }
+
+    function drawStreamDrop(drop) {
+      const tail = Math.min(22, 6 + drop.vy * 0.018);
+      const g = ctx.createLinearGradient(drop.x, drop.y - tail, drop.x, drop.y + drop.r);
+      g.addColorStop(0, 'rgba(186,214,224,0)');
+      g.addColorStop(0.4, 'rgba(206,226,234,0.45)');
+      g.addColorStop(1, 'rgba(255,255,255,0.92)');
+      ctx.strokeStyle = g;
+      ctx.lineWidth = drop.r * 1.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(drop.x - drop.vx * 0.012, drop.y - tail);
+      ctx.lineTo(drop.x, drop.y);
+      ctx.stroke();
+      teardrop(drop.x, drop.y, drop.r, 'rain');
+    }
+
+    function drawChunk(drop) {
+      ctx.save();
+      ctx.translate(drop.x, drop.y);
+      ctx.rotate(drop.rot || 0);
+      ctx.shadowColor = 'rgba(24,52,72,0.28)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 3;
+      const g = ctx.createLinearGradient(0, -drop.r, 0, drop.r);
+      g.addColorStop(0, 'rgba(255,255,255,0.98)');
+      g.addColorStop(0.55, 'rgba(236,246,250,0.96)');
+      g.addColorStop(1, 'rgba(168,206,220,0.94)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(-drop.r * 0.15, -drop.r * 0.82);
+      ctx.bezierCurveTo(drop.r * 0.85, -drop.r * 0.66, drop.r * 1.02, drop.r * 0.12, drop.r * 0.32, drop.r * 0.72);
+      ctx.bezierCurveTo(0, drop.r * 1.02, -drop.r * 0.72, drop.r * 0.82, -drop.r * 0.82, drop.r * 0.12);
+      ctx.bezierCurveTo(-drop.r, -drop.r * 0.48, -drop.r * 0.66, -drop.r * 0.92, -drop.r * 0.15, -drop.r * 0.82);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.beginPath();
+      ctx.ellipse(-drop.r * 0.22, -drop.r * 0.26, drop.r * 0.26, drop.r * 0.14, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawSpouts(kind) {
+      for (const ground of grounds) {
+        if (ground.role !== 'win-top') continue;
+        for (const side of ['left', 'right']) {
+          if (!ground[side === 'left' ? 'pourLeft' : 'pourRight']) continue;
+          const tip = edgePoint(ground, side);
+          const g = ctx.createLinearGradient(tip.x, ground.y - 4, tip.x, tip.y + 8);
+          if (kind === 'snow') {
+            g.addColorStop(0, 'rgba(255,255,255,0.95)');
+            g.addColorStop(1, 'rgba(186,214,226,0.2)');
+          } else {
+            g.addColorStop(0, 'rgba(236,246,250,0.15)');
+            g.addColorStop(0.35, 'rgba(210,230,238,0.82)');
+            g.addColorStop(1, 'rgba(255,255,255,0.15)');
+          }
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.moveTo(tip.x - tip.dir * 8, ground.y - 1);
+          ctx.quadraticCurveTo(tip.x + tip.dir * 2, ground.y + 6, tip.x, tip.y - 2);
+          ctx.quadraticCurveTo(tip.x + tip.dir * 7, tip.y + 6, tip.x + tip.dir * 2, tip.y + 10);
+          ctx.quadraticCurveTo(tip.x - tip.dir * 4, ground.y + 12, tip.x - tip.dir * 10, ground.y);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    }
+
+    function stepEaves(dt, kind) {
+      const snow = kind === 'snow';
+      for (const ground of grounds) {
+        if (ground.role !== 'win-top') continue;
+        ground.pourLeft = false;
+        ground.pourRight = false;
+        levelLedge(ground);
+        bleedToEaves(ground, kind);
+        const full = ledgeFull(ground, kind);
+        if (full) {
+          const feed = dt * (snow ? 0.22 : 1.6) * reduce;
+          ground.leftLip = (ground.leftLip || 0) + feed;
+          ground.rightLip = (ground.rightLip || 0) + feed;
+        }
+        if (snow) {
+          const lip = (ground.leftLip || 0) + (ground.rightLip || 0);
+          if (full || lip > 0.8) ground.snowWait -= dt;
+          if (ground.snowWait > 0 || (!full && lip < 1.2)) continue;
+          const side = Math.random() < 0.5 ? 'left' : 'right';
+          spawnChunk(ground, side);
+          ground[side === 'left' ? 'pourLeft' : 'pourRight'] = true;
+          if (full && Math.random() < 0.22) {
+            const other = side === 'left' ? 'right' : 'left';
+            spawnChunk(ground, other);
+            ground[other === 'left' ? 'pourLeft' : 'pourRight'] = true;
+          }
+          ground.leftLip = Math.max(0, (ground.leftLip || 0) - 1.4);
+          ground.rightLip = Math.max(0, (ground.rightLip || 0) - 1.4);
+          ground.snowWait = rand(3.4, 7.2);
+          continue;
+        }
+        for (const side of ['left', 'right']) {
+          const key = side === 'left' ? 'leftLip' : 'rightLip';
+          const lip = ground[key] || 0;
+          if (!full && lip < 0.08) continue;
+          const accKey = side === 'left' ? 'leftAcc' : 'rightAcc';
+          const rate = (full ? 14 : 7) * reduce * Math.min(1.4, 0.45 + lip);
+          ground[accKey] = (ground[accKey] || 0) + dt * rate;
+          let spawned = false;
+          while (ground[accKey] >= 1) {
+            ground[accKey] -= 1;
+            spawnStream(ground, side);
+            spawned = true;
+          }
+          if (spawned) {
+            ground[key] = Math.max(0, lip - dt * 2.4);
+            ground[side === 'left' ? 'pourLeft' : 'pourRight'] = true;
+            if (full) shaveEnd(ground, side, dt * 0.05);
+          }
+        }
+      }
+    }
+
+    function stepFalls(dt) {
+      for (let i = falls.length - 1; i >= 0; i--) {
+        const drop = falls[i];
+        const prev = drop.y;
+        const snow = drop.kind === 'snow';
+        drop.vy += (drop.mode === 'stream' ? 1360 : drop.mode === 'chunk' ? 760 : 680) * dt;
+        drop.vx *= drop.mode === 'stream' ? 0.986 : 0.994;
+        drop.x += drop.vx * dt;
+        drop.y += drop.vy * dt;
+        if (drop.rot != null) drop.rot += (drop.vr || 0) * dt;
+        const hit = desktop ? crossedBelow(drop.x, prev, drop.y, drop.skipY || 0) : null;
+        if (hit && drop.y > (drop.skipY || 0) + 16) {
+          splash(drop.x, hit.y, drop.kind);
+          const amount = drop.mode === 'chunk' ? Math.min(7, drop.r * 0.38) : drop.mode === 'crumb' ? 0.14 : 0.07;
+          addPile(hit, drop.x, amount, drop.kind);
+          falls.splice(i, 1);
+          continue;
+        }
+        if (drop.y > viewH + 36 || drop.x < -40 || drop.x > viewW + 40) {
+          if (desktop && drop.y > viewH) landDrop(drop.x, viewH - 2, drop.kind, drop.mode === 'chunk' ? 1.2 : 0.06);
+          falls.splice(i, 1);
+          continue;
+        }
+        if (drop.mode === 'chunk') drawChunk(drop);
+        else if (drop.mode === 'stream') drawStreamDrop(drop);
+        else teardrop(drop.x, drop.y, drop.r, 'snow');
+      }
+    }
+
     function stepSplashes(dt) {
       for (let i = splashes.length - 1; i >= 0; i--) if (!drawSplash(splashes[i], dt)) splashes.splice(i, 1);
     }
@@ -486,8 +806,8 @@
         drop.y += drop.speed * dt;
         drop.x += (snow ? Math.sin(clock + drop.phase) * 18 + drift * 0.25 : drift) * dt;
         const onSide = Boolean(edgeAt(drop.x));
-        const sky = desktop ? Math.max(1, layout.top || 0) : 1;
-        if (drop.impact && prev < sky && drop.y >= sky) {
+        const sky = desktop ? ((layout.top || 0) >= 12 ? layout.top : 0) : 1;
+        if (sky > 0 && drop.impact && prev < sky && drop.y >= sky) {
           splash(drop.x, sky, kind);
           addMass(drop.x, gain, limit, x => release(x, kind));
           if (onSide && Math.random() < 0.72) bead(drop.x, sky + 4, kind);
@@ -532,7 +852,7 @@
         if (dim) ctx.globalAlpha = 1;
       }
       if (!desktop) for (const cell of ledge) cell.mass = Math.max(0, cell.mass - dt * (snow ? 0.012 : 0.02));
-      drawLedge(kind);
+      if (!desktop || (layout.top || 0) >= 12) drawLedge(kind);
       stepSplashes(dt);
       stepBeads(dt, kind);
       stepDrips(dt);
@@ -794,36 +1114,162 @@
       }
     }
 
+    function vary(n) {
+      const x = Math.sin(n * 12.9898) * 43758.5453;
+      return x - Math.floor(x);
+    }
+
+    function sags(pts) {
+      const y = pts[0].y;
+      const left = pts[0].x;
+      const right = pts[pts.length - 1].x;
+      if (right - left < 36) return [];
+      const found = [];
+      for (let x = left + 22; x < right - 16; x += 30) {
+        let mass = 0;
+        let dist = 26;
+        for (const p of pts) {
+          const gap = Math.abs(p.x - x);
+          if (gap < dist) { dist = gap; mass = p.mass; }
+        }
+        const roll = vary(x * 0.13 + y * 0.07);
+        if (mass < 1.7 || roll < 0.62) continue;
+        const grown = Math.log2(1 + mass);
+        found.push({
+          x: x + (roll - 0.5) * 12,
+          len: 10 + roll * grown * 11,
+          half: 11 + grown * 2.8 + (1 - roll) * 4
+        });
+      }
+      const kept = [];
+      for (const sag of found.sort((a, b) => a.x - b.x)) {
+        const prev = kept[kept.length - 1];
+        if (prev && sag.x - prev.x < (prev.half + sag.half) * 0.8) continue;
+        kept.push(sag);
+      }
+      return kept;
+    }
+
+    function traceBank(pts, y, belly, drips) {
+      const first = pts[0];
+      const end = pts[pts.length - 1];
+      if (end.x - first.x < 34) {
+        const cx = (first.x + end.x) / 2;
+        const cap = Math.max(first.cap, end.cap);
+        const hang = Math.max(belly, cap * 0.42);
+        ctx.beginPath();
+        ctx.moveTo(cx - cap * 0.85, y + 1);
+        ctx.bezierCurveTo(cx - cap * 1.05, y - cap * 0.35, cx - cap * 0.35, y - cap, cx, y - cap);
+        ctx.bezierCurveTo(cx + cap * 0.55, y - cap * 0.85, cx + cap * 0.9, y - cap * 0.1, cx + cap * 0.55, y + 2);
+        ctx.bezierCurveTo(cx + cap * 0.2, y + hang, cx - cap * 0.35, y + hang * 0.85, cx - cap * 0.85, y + 1);
+        ctx.closePath();
+        return;
+      }
+      const lip = Math.max(6, first.cap * 0.45);
+      const floor = y + Math.max(2, belly * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(first.x - lip, floor);
+      ctx.quadraticCurveTo(first.x - lip * 1.15, y - first.cap * 0.2, first.x - lip * 0.2, y - first.cap);
+      for (let i = 1; i < pts.length; i++) {
+        const prev = pts[i - 1];
+        const p = pts[i];
+        const mid = (prev.x + p.x) / 2;
+        ctx.quadraticCurveTo(prev.x, y - prev.cap, mid, y - (prev.cap + p.cap) * 0.5);
+      }
+      ctx.quadraticCurveTo(end.x, y - end.cap, end.x + lip * 0.35, y - end.cap * 0.15);
+      ctx.quadraticCurveTo(end.x + lip, floor + belly * 0.35, end.x, floor);
+      const ordered = drips.filter(d => d.x > first.x + 10 && d.x < end.x - 10).sort((a, b) => b.x - a.x);
+      let cursor = end.x;
+      for (const d of ordered) {
+        const mouth = Math.max(7, d.half);
+        const right = Math.min(cursor - 3, d.x + mouth);
+        const left = d.x - mouth * 0.9;
+        if (right - left < 8 || left < first.x) continue;
+        const wave = floor + belly * (0.12 + vary(d.x) * 0.18);
+        ctx.quadraticCurveTo(cursor, floor + 1, right, wave);
+        const radius = Math.max(6, Math.min(mouth * 0.46, d.len * 0.42));
+        const bulbY = wave + d.len - radius;
+        ctx.bezierCurveTo(right - mouth * 0.04, wave + d.len * 0.28, d.x + radius * 1.25, bulbY - radius * 0.15, d.x + radius * 0.2, bulbY);
+        ctx.arc(d.x, bulbY, radius, 0.12, Math.PI - 0.12, false);
+        ctx.bezierCurveTo(d.x - radius * 1.2, bulbY - radius * 0.1, left + mouth * 0.08, wave + d.len * 0.34, left, wave);
+        cursor = left;
+      }
+      ctx.quadraticCurveTo((cursor + first.x) / 2, floor + belly * 0.12, first.x - lip * 0.15, floor);
+      ctx.closePath();
+    }
+
+    function drawBank(pts, snow) {
+      const y = pts[0].y;
+      const drips = snow ? sags(pts) : [];
+      const belly = snow ? 8 : 3;
+      const top = Math.min(...pts.map(p => y - p.cap));
+      const lowest = drips.reduce((max, drip) => Math.max(max, drip.len), belly);
+      const body = ctx.createLinearGradient(0, top - 2, 0, y + lowest + 6);
+      if (snow) {
+        body.addColorStop(0, 'rgba(255,255,255,0.99)');
+        body.addColorStop(0.34, 'rgba(250,253,255,0.98)');
+        body.addColorStop(0.68, 'rgba(220,240,248,0.97)');
+        body.addColorStop(1, 'rgba(150,198,216,0.96)');
+      } else {
+        body.addColorStop(0, 'rgba(236,248,252,0.7)');
+        body.addColorStop(1, 'rgba(150,198,214,0.4)');
+      }
+      ctx.save();
+      ctx.shadowColor = snow ? 'rgba(24,52,72,0.3)' : 'rgba(70,110,130,0.16)';
+      ctx.shadowBlur = snow ? 14 : 6;
+      ctx.shadowOffsetY = snow ? 5 : 2;
+      traceBank(pts, y, belly, drips);
+      ctx.fillStyle = body;
+      ctx.fill();
+      ctx.restore();
+      ctx.save();
+      traceBank(pts, y, belly, drips);
+      ctx.clip();
+      const gloss = ctx.createLinearGradient(0, top, 0, y + 4);
+      gloss.addColorStop(0, snow ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.35)');
+      gloss.addColorStop(0.58, 'rgba(255,255,255,0.05)');
+      gloss.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = gloss;
+      ctx.fillRect(pts[0].x - 30, top - 6, pts[pts.length - 1].x - pts[0].x + 60, (y - top) * 0.7);
+      ctx.restore();
+    }
+
+    function snowRuns(pts) {
+      const groups = [];
+      let current = [];
+      for (const p of pts) {
+        if (current.length && p.x - current[current.length - 1].x > 96) {
+          groups.push(current);
+          current = [];
+        }
+        current.push(p);
+      }
+      if (current.length) groups.push(current);
+      return groups;
+    }
+
     function drawGrounds(kind) {
       const snow = kind === 'snow';
       for (const ground of grounds) {
-        for (const cell of ground.cells) {
-          if (cell.mass < 0.08) continue;
-          const grown = Math.log2(1 + cell.mass);
-          const depth = (snow ? 5 : 2.2) + grown * (snow ? 9.5 : 5.4);
-          const rw = 14 + Math.min(22, grown * 7);
-          const y = snow ? ground.y - depth * 0.22 : ground.y + (ground.role === 'win-top' ? 1 : 4);
-          const paint = ctx.createRadialGradient(cell.x - rw * 0.2, y - depth * 0.3, 2, cell.x, y, rw);
-          if (snow) {
-            paint.addColorStop(0, 'rgba(255,255,255,0.96)');
-            paint.addColorStop(0.62, 'rgba(214,228,236,0.9)');
-            paint.addColorStop(1, 'rgba(186,206,216,0)');
-          } else {
-            paint.addColorStop(0, 'rgba(236,246,250,0.92)');
-            paint.addColorStop(0.5, 'rgba(150,190,204,0.75)');
-            paint.addColorStop(1, 'rgba(120,160,176,0)');
+        if (ground.role === 'win-bottom') continue;
+        const raw = ground.cells.map(cell => {
+          const grown = Math.log2(1 + Math.max(cell.mass, 0));
+          const lump = vary(cell.x * 0.11 + ground.y * 0.02);
+          const cap = (snow ? 12 : 2.4) + grown * (snow ? 4.2 : 1.2) + (lump - 0.5) * (snow ? 7 : 1.2);
+          return {x: cell.x, y: ground.y, cap: Math.max(snow ? 8 : 1.8, cap), mass: cell.mass};
+        });
+        const pts = [];
+        for (let i = 0; i < raw.length; i++) {
+          if (raw[i].mass >= 0.2) {
+            pts.push(raw[i]);
+            continue;
           }
-          ctx.fillStyle = paint;
-          ctx.beginPath();
-          ctx.ellipse(cell.x, y, rw, depth, 0, 0, Math.PI * 2);
-          ctx.fill();
-          if (snow && cell.mass > 3.5) {
-            ctx.fillStyle = 'rgba(255,255,255,0.88)';
-            ctx.beginPath();
-            ctx.ellipse(cell.x + 2, y - depth * 0.42, rw * 0.55, depth * 0.42, 0, 0, Math.PI * 2);
-            ctx.fill();
-          }
+          if (!snow) continue;
+          const left = raw.slice(Math.max(0, i - 2), i).some(p => p.mass >= 0.35);
+          const right = raw.slice(i + 1, i + 3).some(p => p.mass >= 0.35);
+          if (left && right) pts.push({x: raw[i].x, y: raw[i].y, cap: 7 + vary(raw[i].x) * 3, mass: 0.2});
         }
+        for (const run of snowRuns(pts)) drawBank(run, snow);
       }
     }
 
@@ -946,11 +1392,26 @@
     }
 
     function paintEyes(x, y) {
-      ctx.fillStyle = '#2a3330';
+      ctx.fillStyle = 'rgba(232,140,120,0.45)';
       ctx.beginPath();
-      ctx.arc(x - 1.6, y, 0.75, 0, Math.PI * 2);
-      ctx.arc(x + 1.7, y, 0.75, 0, Math.PI * 2);
+      ctx.arc(x - 2.5, y + 1.7, 1.15, 0, Math.PI * 2);
+      ctx.arc(x + 2.6, y + 1.7, 1.15, 0, Math.PI * 2);
       ctx.fill();
+      ctx.fillStyle = '#24302c';
+      ctx.beginPath();
+      ctx.ellipse(x - 1.7, y, 0.72, 0.95, 0, 0, Math.PI * 2);
+      ctx.ellipse(x + 1.8, y, 0.72, 0.95, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(x - 1.45, y - 0.35, 0.28, 0, Math.PI * 2);
+      ctx.arc(x + 2.05, y - 0.35, 0.28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#c9846a';
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.arc(x, y + 2.5, 1.55, 0.25, Math.PI - 0.25);
+      ctx.stroke();
     }
 
     function paintBox(x, y, w, h, r, color) {
@@ -986,11 +1447,6 @@
       ctx.arc(1, -35, 5.2, 0, Math.PI * 2);
       ctx.fill();
       paintEyes(1, -35.4);
-      ctx.strokeStyle = '#c9846a';
-      ctx.lineWidth = 0.8;
-      ctx.beginPath();
-      ctx.arc(1, -33.6, 1.7, 0.15, Math.PI - 0.15);
-      ctx.stroke();
       ctx.strokeStyle = 'rgba(176,112,28,0.4)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -1004,13 +1460,27 @@
       ctx.lineTo(-3, -15);
       ctx.lineTo(-6, -15);
       ctx.fill();
-      ctx.strokeStyle = '#e3a62e';
-      ctx.lineWidth = 3.4;
+      ctx.fillStyle = '#3e4a40';
+      ctx.beginPath();
+      ctx.ellipse(-4, -2, 4.2, 2.2, 0, 0, Math.PI * 2);
+      ctx.ellipse(6, -2, 4.2, 2.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f4d2b2';
+      ctx.strokeStyle = '#e07a2f';
+      ctx.lineWidth = 3.2;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(5, -28);
-      ctx.lineTo(13, -20 + step * 2);
+      if (step > 1.2) {
+        ctx.moveTo(4, -28);
+        ctx.quadraticCurveTo(16, -46, 10 + step * 4, -54);
+      } else {
+        ctx.moveTo(5, -28);
+        ctx.quadraticCurveTo(12, -24, 14, -16 + step);
+      }
       ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(step > 1.2 ? 10 + step * 4 : 14, step > 1.2 ? -54 : -16 + step, 2.6, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     function drawSweeper(step) {
@@ -1276,15 +1746,32 @@
       ctx.restore();
     }
 
+    function drawHello(amount) {
+      ctx.strokeStyle = '#f4d2b2';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-8, -30);
+      ctx.quadraticCurveTo(-18, -46, -14 - amount * 8, -58);
+      ctx.stroke();
+      ctx.fillStyle = '#f4d2b2';
+      ctx.beginPath();
+      ctx.arc(-14 - amount * 8, -60, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     function drawJanitor(person) {
-      const step = Math.sin(person.phase);
+      const step = person.greet > 0 ? 1.4 + Math.sin((1.15 - person.greet) * 18) * 0.35 : Math.sin(person.phase);
+      const hop = person.greet > 0 ? Math.abs(Math.sin(person.greet * 9)) * 8 : 0;
       ctx.save();
-      ctx.translate(person.x, person.foot);
+      ctx.translate(person.x, person.foot - hop);
+      ctx.scale(1.6, 1.6);
       if (person.tool === 'plow') drawPlow(person, step);
       else if (person.tool === 'sleigh') drawSleigh(person, step);
       else if (person.tool === 'broom') drawSweeper(step);
       else if (person.tool === 'duster' || person.tool === 'cloth') drawWalker(step, person.tool);
       else drawCoat(step);
+      if (person.greet > 0 && person.tool !== 'plow' && person.tool !== 'sleigh') drawHello(Math.max(0, step - 1));
       ctx.restore();
     }
 
@@ -1295,6 +1782,7 @@
       const vehicle = janitor.tool === 'plow' || janitor.tool === 'sleigh';
       const speed = nearbyMass(janitor.x + lead, janitor.foot) > 0.65 ? (vehicle ? 46 : 36) : (vehicle ? 124 : 142);
       janitor.phase += dt * (vehicle ? 8 : speed > 80 ? 9 : 5.5);
+      if (janitor.greet > 0) janitor.greet = Math.max(0, janitor.greet - dt);
       if (!spot) {
         janitor.x += (vehicle ? 150 : 170) * dt;
         if (janitor.x > viewW + (vehicle ? 120 : 70)) janitor = null;
@@ -1329,11 +1817,11 @@
         if (desktop) { ctx.fillRect(0, 0, 1, viewH); ctx.fillRect(viewW - 1, 0, 1, viewH); }
         else ctx.fillRect(sidebarWidth - 1, 0, 1, viewH);
         stepPrecip(dt, 'rain');
-        if (desktop) drawGrounds('rain');
+        if (desktop) { drawGrounds('rain'); stepEaves(dt, 'rain'); drawSpouts('rain'); stepFalls(dt); }
       } else if (scene === 'snow' || scene === 'christmas') {
         drawWash(scene === 'christmas' ? 'rgba(232,214,190,0.14)' : 'rgba(226,236,242,0.2)', 70);
         stepPrecip(dt, 'snow');
-        if (desktop) drawGrounds('snow');
+        if (desktop) { drawGrounds('snow'); stepEaves(dt, 'snow'); drawSpouts('snow'); stepFalls(dt); }
         if (scene === 'christmas') { stepLights(); stepBokeh(dt); }
       } else if (scene === 'leaves') stepLeaves(dt);
       else if (scene === 'wind') stepWind(dt);
@@ -1391,7 +1879,25 @@
       if (!desktop || scene === 'off') return false;
       const spots = dirtySpots();
       const tool = toolFor(scene);
-      janitor = {tool, spots, index: 0, x: tool === 'plow' || tool === 'sleigh' ? -110 : -60, foot: spots[0] ? spots[0].y : viewH - 28, phase: 0};
+      janitor = {tool, spots, index: 0, x: tool === 'plow' || tool === 'sleigh' ? -110 : -60, foot: spots[0] ? spots[0].y : viewH - 28, phase: 0, greet: 0};
+      if (options && typeof options.onArrive === 'function') options.onArrive();
+      if (!raf) start();
+      return true;
+    }
+
+    function hot(x, y) {
+      if (!janitor) return false;
+      const wide = janitor.tool === 'plow' || janitor.tool === 'sleigh';
+      const left = janitor.x - (wide ? 70 : 36) * 1.6;
+      const right = janitor.x + (wide ? 90 : 42) * 1.6;
+      const top = janitor.foot - 86 * 1.6;
+      return x >= left && x <= right && y >= top && y <= janitor.foot + 16;
+    }
+
+    function greet() {
+      if (!janitor) return false;
+      janitor.greet = 1.15;
+      if (options && typeof options.onGreet === 'function') options.onGreet();
       if (!raf) start();
       return true;
     }
@@ -1416,7 +1922,7 @@
     const aside = desktop ? null : document.querySelector('aside');
     if (window.ResizeObserver && aside) new ResizeObserver(measure).observe(aside);
     measure();
-    return {setScene, setRunning, setSurfaces, summon, stats};
+    return {setScene, setRunning, setSurfaces, summon, greet, hot, stats};
   }
 
   window.QuietEffects = {mount};

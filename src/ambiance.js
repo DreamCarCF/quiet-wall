@@ -6,6 +6,7 @@
     let nodes = [];
     let timers = [];
     let want = 'off';
+    let enabled = false;
 
     function context() {
       if (ctx) return ctx;
@@ -79,6 +80,46 @@
       return {amp, tone};
     }
 
+    function oneShot(audio, freq, dur, volume, delay, type) {
+      const osc = audio.createOscillator();
+      const amp = audio.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.value = freq;
+      osc.connect(amp);
+      amp.connect(master);
+      const now = audio.currentTime + (delay || 0);
+      amp.gain.setValueAtTime(0.0001, now);
+      amp.gain.exponentialRampToValueAtTime(volume, now + 0.02);
+      amp.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.start(now);
+      osc.stop(now + dur + 0.03);
+      osc.onended = () => { osc.disconnect(); amp.disconnect(); };
+    }
+
+    function rainDrop(audio, buffer, heavy) {
+      const src = audio.createBufferSource();
+      src.buffer = buffer;
+      const tone = audio.createBiquadFilter();
+      tone.type = 'bandpass';
+      const now = audio.currentTime;
+      const dur = heavy ? 0.24 : 0.08;
+      tone.frequency.setValueAtTime(heavy ? 480 : 1200 + Math.random() * 1600, now);
+      tone.frequency.exponentialRampToValueAtTime(heavy ? 160 : 420, now + dur);
+      tone.Q.value = heavy ? 0.55 : 0.9;
+      const amp = audio.createGain();
+      src.connect(tone);
+      tone.connect(amp);
+      amp.connect(master);
+      src.playbackRate.value = heavy ? 0.5 + Math.random() * 0.25 : 0.8 + Math.random() * 0.55;
+      const peak = heavy ? 0.085 : 0.016 + Math.random() * 0.018;
+      amp.gain.setValueAtTime(0.0001, now);
+      amp.gain.exponentialRampToValueAtTime(peak, now + 0.01);
+      amp.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      src.onended = () => { src.disconnect(); tone.disconnect(); amp.disconnect(); };
+      src.start(now);
+      src.stop(now + dur + 0.02);
+    }
+
     function droplet(audio, buffer) {
       const src = audio.createBufferSource();
       src.buffer = buffer;
@@ -134,9 +175,18 @@
       if (name === 'off') return;
       if (audio.state === 'suspended') audio.resume().catch(() => {});
       if (name === 'rain') {
-        bed(audio, 'brown', 'lowpass', 1400, 0.11);
-        const drops = noise(audio, 0.4, 'white');
-        schedule(() => droplet(audio, drops), 140);
+        const low = bed(audio, 'brown', 'lowpass', 360, 0.08);
+        const mid = bed(audio, 'brown', 'bandpass', 980, 0.04);
+        bed(audio, 'white', 'highpass', 2800, 0.01);
+        const drops = noise(audio, 0.3, 'white');
+        schedule(() => {
+          const now = audio.currentTime;
+          mid.tone.frequency.setTargetAtTime(640 + Math.random() * 1100, now, 0.7);
+          mid.amp.gain.setTargetAtTime(0.028 + Math.random() * 0.028, now, 0.55);
+          low.amp.gain.setTargetAtTime(0.06 + Math.random() * 0.03, now, 0.8);
+        }, 1600);
+        schedule(() => { if (Math.random() < 0.62) rainDrop(audio, drops, false); }, 240);
+        schedule(() => rainDrop(audio, drops, true), 1900);
       } else if (name === 'snow') {
         bed(audio, 'brown', 'lowpass', 520, 0.045);
       } else if (name === 'wind') {
@@ -158,6 +208,27 @@
       }
     }
 
+    function cue(kind) {
+      if (!enabled) return;
+      const audio = context();
+      if (!audio || !master) return;
+      const notes = () => {
+        if (kind === 'arrive') {
+          oneShot(audio, 196, 0.09, 0.05, 0, 'sine');
+          oneShot(audio, 392, 0.14, 0.07, 0.06, 'triangle');
+          oneShot(audio, 523.25, 0.22, 0.06, 0.16, 'triangle');
+          return;
+        }
+        oneShot(audio, 659.25, 0.1, 0.055, 0, 'sine');
+        oneShot(audio, 880, 0.12, 0.045, 0.08, 'sine');
+        oneShot(audio, 784, 0.18, 0.04, 0.16, 'triangle');
+      };
+      if (audio.state === 'suspended') audio.resume().then(notes).catch(() => {});
+      else notes();
+    }
+
+    function allow(on) { enabled = Boolean(on); }
+
     function setScene(name) {
       const next = ['rain', 'snow', 'leaves', 'christmas', 'wind', 'haze'].includes(name) ? name : 'off';
       if (next === scene && (next === 'off' || ctx)) return;
@@ -175,7 +246,7 @@
       ctx.resume().then(() => { if (want !== 'off') play(want); }).catch(() => {});
     }
 
-    return {setScene, resume};
+    return {setScene, resume, allow, arrive: () => cue('arrive'), greet: () => cue('greet')};
   }
 
   window.QuietAmbiance = {mount};

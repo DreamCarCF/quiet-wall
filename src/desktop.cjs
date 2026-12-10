@@ -1,18 +1,58 @@
-const {BrowserWindow, screen} = require('electron');
+const {BrowserWindow, ipcMain, screen} = require('electron');
+const {spawn} = require('node:child_process');
 const path = require('node:path');
+
+let lifter = null;
+
+function lifterProcess() {
+  if (lifter && lifter.exitCode == null && !lifter.killed) return lifter;
+  const command = "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class QuietTop{[DllImport(\"user32.dll\")]public static extern bool SetProcessDpiAwarenessContext(IntPtr v);[DllImport(\"user32.dll\")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int cx,int cy,uint f);public static void Place(long h,int x,int y,int w,int hh){SetProcessDpiAwarenessContext(new IntPtr(-4));SetWindowPos(new IntPtr(h),new IntPtr(-1),x,y,w,hh,16);}public static void Lift(long h){SetProcessDpiAwarenessContext(new IntPtr(-4));SetWindowPos(new IntPtr(h),new IntPtr(-1),0,0,0,0,19);}}'; while ($true) { $line = [Console]::In.ReadLine(); if ($null -eq $line -or $line -eq 'quit') { break }; if ($line -match '^(\\d+)\\s+(-?\\d+)\\s+(-?\\d+)\\s+(\\d+)\\s+(\\d+)$') { [void][QuietTop]::Place([int64]$Matches[1],[int]$Matches[2],[int]$Matches[3],[int]$Matches[4],[int]$Matches[5]) } elseif ($line -match '^\\d+$') { [void][QuietTop]::Lift([int64]$line) } }";
+  const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', command], {windowsHide: true, stdio: ['pipe', 'ignore', 'ignore']});
+  child.on('error', () => { if (lifter === child) lifter = null; });
+  child.on('exit', () => { if (lifter === child) lifter = null; });
+  if (child.stdin) child.stdin.on('error', () => {});
+  lifter = child;
+  return child;
+}
+
+function hwndOf(win) {
+  try {
+    const hwnd = win.getNativeWindowHandle().readBigUInt64LE(0).toString();
+    return /^\d+$/.test(hwnd) ? hwnd : '';
+  } catch {
+    return '';
+  }
+}
+
+function coverDisplay(win, bounds) {
+  if (process.platform !== 'win32' || !win || win.isDestroyed() || !bounds) return;
+  try {
+    if (!win.isFullScreen()) win.setFullScreen(true);
+  } catch { /* the transparent window still gets placed below */ }
+  placeOverlay(win, bounds);
+}
+
+function placeOverlay(win, bounds) {
+  if (process.platform !== 'win32' || !win || win.isDestroyed() || !win.isVisible() || !bounds) return;
+  const hwnd = hwndOf(win);
+  if (!hwnd) return;
+  const phys = screen.dipToScreenRect(win, bounds);
+  const child = lifterProcess();
+  if (!child.stdin || !child.stdin.writable) return;
+  child.stdin.write(`${hwnd} ${Math.round(phys.x)} ${Math.round(phys.y)} ${Math.round(phys.width)} ${Math.round(phys.height)}\n`);
+}
+
 function seat(win) {
   if (win.isDestroyed()) return;
+  const open = win.quietHot === true;
   if (process.platform === 'darwin') {
     win.setVisibleOnAllWorkspaces(true, {visibleOnFullScreen: false});
     win.setHiddenInMissionControl(true);
     win.setAlwaysOnTop(true, 'main-menu', -2);
-    win.setIgnoreMouseEvents(true);
-    return;
+  } else if (process.platform === 'win32') {
+    win.setAlwaysOnTop(true, 'screen-saver');
   }
-  if (process.platform === 'win32') {
-    win.setAlwaysOnTop(true, 'pop-up-menu');
-    win.setIgnoreMouseEvents(true);
-  }
+  win.setIgnoreMouseEvents(!open, {forward: true});
 }
 
 function createHost(display) {
@@ -30,9 +70,11 @@ function createHost(display) {
     movable: false,
     show: false,
     roundedCorners: false,
+    thickFrame: false,
+    fullscreenable: true,
     enableLargerThanScreen: true,
     backgroundColor: '#00000000',
-    title: '栖景桌面',
+    title: 'QuietOverlay',
     webPreferences: {
       preload: path.join(__dirname, 'overlay-preload.cjs'),
       contextIsolation: true,
@@ -63,7 +105,7 @@ function createHost(display) {
   function summon() {
     if (ready && !win.isDestroyed()) win.webContents.send('summon');
   }
-  return {id: display.id, win, send, sendSurfaces, summon};
+  return {id: display.id, bounds: display.bounds, win, send, sendSurfaces, summon};
 }
 
 function create() {
@@ -84,6 +126,7 @@ function create() {
         hosts.set(display.id, createHost(display));
         continue;
       }
+      current.bounds = display.bounds;
       current.win.setBounds(display.bounds);
       seat(current.win);
     }
@@ -96,7 +139,7 @@ function create() {
     const show = latest.scene && latest.scene !== 'off';
     for (const host of hosts.values()) {
       if (host.win.isDestroyed()) continue;
-      host.send({...latest, audible: Boolean(latest.audible) && host.id === primary});
+      host.send({...latest, sound: Boolean(latest.audible), audible: Boolean(latest.audible) && host.id === primary});
       if (!show) {
         if (host.win.isVisible()) host.win.hide();
         continue;
@@ -104,6 +147,7 @@ function create() {
       seat(host.win);
       if (!host.win.isVisible()) host.win.showInactive();
       seat(host.win);
+      coverDisplay(host.win, host.bounds);
     }
   }
 
@@ -118,7 +162,23 @@ function create() {
     for (const host of hosts.values()) if (!host.win.isDestroyed()) host.summon();
   }
 
+  function onHot(event, hot) {
+    for (const host of hosts.values()) {
+      if (host.win.isDestroyed() || event.sender !== host.win.webContents) continue;
+      host.win.quietHot = Boolean(hot);
+      seat(host.win);
+    }
+  }
+  ipcMain.on('overlay-hot', onHot);
+  const liftTimer = setInterval(() => {
+    if (!latest.scene || latest.scene === 'off') return;
+    for (const host of hosts.values()) coverDisplay(host.win, host.bounds);
+  }, 1500);
+
   function close() {
+    clearInterval(liftTimer);
+    if (lifter && lifter.stdin && lifter.stdin.writable) lifter.stdin.write('quit\n');
+    ipcMain.removeListener('overlay-hot', onHot);
     for (const host of hosts.values()) if (!host.win.isDestroyed()) host.win.destroy();
     hosts.clear();
   }

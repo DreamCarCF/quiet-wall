@@ -18,7 +18,7 @@ const api=window.quiet||{
 };
 let state,view='discover',category='全部',selected=null,heroId,onlinePhotos=[],page=1,pages=0,query='全部',busy=false,toastTimer,requestId=0;
 let slides=[],slide=0,slideKey='',slideTimer,fadeToken=0;
-function toast(message){$('toast').textContent=message;$('toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('visible'),4500);}
+function toast(message){const el=$('toast');el.textContent=message;el.classList.add('visible');if(typeof el.showPopover==='function'&&!el.matches(':popover-open'))el.showPopover();clearTimeout(toastTimer);toastTimer=setTimeout(()=>{el.classList.remove('visible');if(typeof el.hidePopover==='function'&&el.matches(':popover-open'))el.hidePopover();},4500);}
 async function action(fn){try{return await fn();}catch(e){toast(e.message);}}
 function source(p){return p.source==='builtin'?'内置原创插画':p.source==='local'?'本地图片':'Unsplash';}
 function lookup(id){return [...(state?.photos||[]),...onlinePhotos].find(p=>p.id===id);}
@@ -76,7 +76,6 @@ function paintScreens(){
  }
  if($('screenStatus'))$('screenStatus').textContent=list.length?list.map(item=>`${item.label} ${item.width}×${item.height}`).join('，'):'没有检测到屏幕';
 }
-function screenTarget(){const el=$('heroScreen');return el&&!el.hidden?el.value||'all':'all';}
 function paintVersion(){
  const name=state?.platform==='darwin'?'MACOS':'WINDOWS';
  if(state?.version)$('appVersion').textContent=state.version;
@@ -104,6 +103,13 @@ function paintTools(){
  const line={rain:'穿着雨衣雨靴，把积水清走',snow:'开着铲雪车，把积雪铲走',christmas:'扮成圣诞老人，驾麋鹿雪橇，带着礼物',leaves:'拿着扫帚，把落叶扫走',wind:'拿着掸子，把尘土掸走',haze:'拿着抹布，把雾气擦开'}[scene]||'';
  $('cleanerState').textContent=line||'桌面安静的时候，没有要打扫的';
  $('summonCleaner').textContent='召唤清洁工';
+ const card=document.querySelector('.weather-card');
+ const photo=$('weatherPhoto');
+ const tone=window.QUIET_ATMOSPHERE.skyTone(weather.code);
+ if(card){card.classList.toggle('has-photo',Boolean(weather.photo));card.dataset.tone=tone||'';}
+ if(photo)photo.style.backgroundImage=weather.photo?`url("${String(weather.photo).replace(/["\\()]/g,'')}")`:'';
+ const credit=$('weatherCredit');
+ if(credit){credit.hidden=!weather.photoBy;credit.textContent=weather.photoBy?`照片 · ${weather.photoBy} / Unsplash`:'';}
 }
 async function changeAtmosphere(patch){const next={effect:state.effect||'auto',sound:state.sound!==false,...patch};apply(await api.atmosphere(next));}
 function apply(s){state=s;$('favCount').textContent=s.favorites.length;$('rotation').value=String(s.rotation);$('rotationQuick').value=String(s.rotation);$('apiStatus').textContent=s.online?'在线接口已配置':'未连接 · 本地图库可正常使用';paintVersion();paintScreens();render();updateFav();}
@@ -136,7 +142,8 @@ function render(){
  if(view==='discover')setSlides(native?onlinePhotos:photos);
 }
 async function searchOnline(append=false){if(busy&&append)return;busy=true;const token=++requestId;const term=query;const next=append?page+1:1;if(!append){onlinePhotos=[];page=1;pages=0;}$('loadMore').disabled=true;render();try{const result=await api.search(term,next);if(token!==requestId)return;page=next;pages=result.pages;if(result.blind)state.blind=result.blind;onlinePhotos=append?[...onlinePhotos,...result.photos.filter(p=>!onlinePhotos.some(x=>x.id===p.id))]:result.photos;}catch(e){if(token===requestId)toast(e.message);}finally{if(token===requestId){busy=false;$('loadMore').disabled=false;render();}}}
-async function set(id,button){if(!id)return;button.disabled=true;const original=button.textContent;button.textContent='正在设置…';try{apply(await api.set(id,screenTarget()));toast('桌面已换上新的风景');}catch(e){toast(e.message);}finally{button.disabled=false;button.textContent=original;}}
+function targetFor(button){const select=button?.id==='previewSet'?$('previewScreen'):$('heroScreen');return select&&!select.hidden?select.value||'all':'all';}
+async function set(id,button){if(!id)return;button.disabled=true;const original=button.textContent;button.textContent='正在设置…';try{const target=targetFor(button);apply(await api.set(id,target));const screen=(state.screens||[]).find(item=>item.id===target);toast(target==='all'||!screen?'已换上全部屏幕':`已换上${screen.label}`);}catch(e){toast(e.message);}finally{button.disabled=false;button.textContent=original;}}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{view=b.dataset.view;$('search').value='';render();});
 $('searchForm').onsubmit=e=>{e.preventDefault();if(view==='discover'&&native&&state?.online){const text=$('search').value.trim();if(text){category='';query=text;}else query=category||'全部';searchOnline();}else render();};
 $('search').oninput=()=>{if(view!=='discover')render();};
@@ -167,7 +174,7 @@ $('previewDownload').onclick=()=>action(async()=>{const b=$('previewDownload');b
 $('previewSet').onclick=()=>set(selected,$('previewSet'));$('heroSet').onclick=()=>set(heroId,$('heroSet'));$('heroPreview').onclick=()=>openPreview(heroId);
 for(const id of ['heroScreen','previewScreen'])$(id).onchange=()=>{const value=$(id).value;for(const other of ['heroScreen','previewScreen'])if($(other).value!==value)$(other).value=value;};
 $('hero').onmouseenter=()=>clearInterval(slideTimer);$('hero').onmouseleave=()=>startSlides();
-async function promptUpdate(force){try{const info=await api.checkUpdate();if(!info.available){if(force)toast(`已是最新版本 ${info.current}`);return;}$('updateText').textContent=info.notes?`新版本 ${info.version} 可以安装。${info.notes}`:`新版本 ${info.version} 可以安装。下载完成后会打开安装包。`;if(!$('update').open)$('update').showModal();}catch(e){if(force)toast(e.message);}}
+async function promptUpdate(force){const button=$('checkUpdate');const status=$('versionStatus');if(force&&button){button.disabled=true;button.textContent='正在检查…';}if(force&&status)status.textContent='正在检查更新…';try{const info=await api.checkUpdate();if(!info.available){if(force){if(status)status.textContent=`已是最新版本 ${info.current}`;toast(`已是最新版本 ${info.current}`);}return;}$('updateText').textContent=info.notes?`新版本 ${info.version} 可以安装。${info.notes}`:`新版本 ${info.version} 可以安装。下载完成后会打开安装包。`;if(status)status.textContent=`可以更新到 ${info.version}`;if($('settings')?.open)$('settings').close();if(!$('update').open)$('update').showModal();}catch(e){if(force){if(status)status.textContent=e.message;toast(e.message);}}finally{if(force&&button){button.disabled=false;button.textContent='检查更新';}}}
 $('checkUpdate').onclick=()=>promptUpdate(true);
 $('updateLater').onclick=()=>$('update').close();
 $('updateNow').onclick=()=>action(async()=>{const b=$('updateNow');b.disabled=true;const original=b.textContent;b.textContent='正在下载…';try{await api.installUpdate();$('update').close();toast('安装包已打开，按提示完成后重新打开栖景');}finally{b.disabled=false;b.textContent=original;}});

@@ -106,9 +106,27 @@ async function macSet(local,which){
  const lines=['on run argv','set imageFile to POSIX file (item 1 of argv)','set which to item 2 of argv','tell application "System Events"','set picture of desktop (which as integer) to imageFile','end tell','end run'];
  await run('osascript',[...lines.flatMap(line=>['-e',line]),'--',local,which],{timeout:30000});
 }
+function screenFile(item){return `screen-${createHash('sha1').update(String(item.id)).digest('hex').slice(0,16)}-${Date.now()}`;}
+async function forgetOldScreens(keep){
+ const stems=new Set(keep.map(file=>path.basename(file,path.extname(file))));
+ const prefixes=new Set([...stems].map(stem=>stem.slice(0,'screen-'.length+16)));
+ const entries=await fs.readdir(mediaDir).catch(()=>[]);
+ await Promise.all(entries.filter(name=>{
+  const stem=path.basename(name,path.extname(name));
+  const prefix=stem.slice(0,'screen-'.length+16);
+  return /^screen-[0-9a-f]{16}(?:-\d+)?\.(png|bmp)$/i.test(name)&&prefixes.has(prefix)&&!stems.has(stem);
+ }).map(name=>fs.rm(path.join(mediaDir,name),{force:true}).catch(()=>{})));
+}
 async function applyDesktop(local,chosen){
  if(process.platform==='win32'){
-  for(const item of chosen){const dest=path.join(mediaDir,`screen-${createHash('sha1').update(item.id).digest('hex').slice(0,16)}.png`);await renderForScreen(local,item,dest);await runPowerShell({QUIET_ACTION:'set',QUIET_IMAGE:dest,QUIET_MONITOR:item.id});}
+  const made=[];
+  for(const item of chosen){
+   const dest=path.join(mediaDir,`${screenFile(item)}.png`);
+   await renderForScreen(local,item,dest);
+   await runPowerShell({QUIET_ACTION:'set',QUIET_IMAGE:dest,QUIET_MONITOR:item.id});
+   made.push(dest);
+  }
+  await forgetOldScreens(made);
   return;
  }
  if(process.platform==='darwin'){
@@ -126,6 +144,7 @@ async function setWallpaper(id,target){
   if(!screensNow.length)await refreshScreens();
   const chosen=where==='all'?screensNow:screensNow.filter(item=>item.id===where);
   if(!chosen.length)throw Error('没有找到这块屏幕');
+  if(process.platform==='win32'&&chosen.some(item=>!String(item.id).startsWith('\\\\?\\')))throw Error('没有找到这块屏幕');
   await track(p);const local=await localFile(p);await applyDesktop(local,chosen);
   state.current=id;if(!state.walls||typeof state.walls!=='object'||Array.isArray(state.walls))state.walls={};
   for(const item of chosen)state.walls[item.id]=id;
@@ -139,7 +158,7 @@ async function fetchPinned(url,accept){
  for(let hop=0;hop<4;hop+=1){
   const res=await fetch(current,{redirect:'manual',signal:AbortSignal.timeout(120000)});
   if(res.status>=300&&res.status<400){const location=res.headers.get('location');if(!location)throw Error('更新地址无效');current=accept(new URL(location,current).href);continue;}
-  if(!res.ok)throw Error('没有查到更新');
+  if(!res.ok)throw Error(String(current).includes('/download/version.json')?'还没有发布更新信息':'没有查到更新');
   return res;
  }
  throw Error('更新地址无效');
@@ -172,7 +191,8 @@ function schedule(){clearInterval(timer);if(state.rotation)timer=setInterval(asy
 function pushDesktop(){if(!overlays)return;const choice=state.effect||'auto';const weather=weatherNow.ok?weatherNow:{ok:false};const scene=atmosphere.resolve(choice,weather,new Date());overlays.sync({scene,wind:Number(weatherNow.wind)||0,density:atmosphere.intensity(choice,weather,scene),audible:state.sound!==false});}
 function publish(){if(win&&!win.webContents.isDestroyed()&&!win.webContents.isLoading())win.webContents.send('updated',snapshot());pushDesktop();}
 function presence(visible){if(win&&!win.webContents.isDestroyed()&&!win.webContents.isLoading())win.webContents.send('presence',visible);}
-async function refreshWeather(manual){try{weatherNow={...await atmosphere.fetchWeather(),at:Date.now()};}catch(error){const message=error&&error.message?error.message:'暂时读不到天气';if(!weatherNow.ok)weatherNow={ok:false,city:'',temp:null,low:null,high:null,code:null,wind:0,text:message,at:Date.now()};publish();if(manual)throw Error(message);return snapshot();}publish();return snapshot();}
+async function skyPhoto(weather){if(!enabled||!weather||!weather.ok)return weather;const query=atmosphere.skyQuery(weather.code);if(!query)return weather;try{const data=await service(`/api/search?query=${encodeURIComponent(query)}&page=1&category=`);const list=Array.isArray(data.photos)?data.photos:[];const photo=list.find(item=>item&&item.url);if(!photo)return weather;return {...weather,photo:guard.imageURL(photo.url),photoBy:String(photo.author||'').replace(/[<>]/g,'').slice(0,80)};}catch{return weather;}}
+async function refreshWeather(manual){try{weatherNow={...await skyPhoto(await atmosphere.fetchWeather()),at:Date.now()};}catch(error){const message=error&&error.message?error.message:'暂时读不到天气';if(!weatherNow.ok)weatherNow={ok:false,city:'',temp:null,low:null,high:null,code:null,wind:0,text:message,at:Date.now()};publish();if(manual)throw Error(message);return snapshot();}publish();return snapshot();}
 function handle(name,fn){ipcMain.handle(name,async(e,...args)=>{if(!win||e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw Error('Invalid sender');try{return {ok:true,value:await fn(...args)};}catch(err){return {ok:false,error:err.message};}});}
 function show(){win.show();win.focus();}
 app.whenReady().then(async()=>{

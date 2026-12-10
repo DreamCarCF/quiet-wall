@@ -35,6 +35,16 @@ test('manual effects stay readable while auto follows how hard it is raining', (
   assert.equal(atmosphere.label('rain'), '下雨');
 });
 
+test('a weather code picks a landscape search and a photo tone', () => {
+  assert.equal(atmosphere.skyQuery(73), 'snow landscape');
+  assert.equal(atmosphere.skyQuery(65), 'rain landscape');
+  assert.equal(atmosphere.skyQuery(0), 'clear blue sky landscape');
+  assert.equal(atmosphere.skyQuery(45), 'foggy landscape');
+  assert.equal(atmosphere.skyTone(95), 'storm');
+  assert.equal(atmosphere.skyTone(2), 'cloud');
+  assert.equal(atmosphere.skyQuery('nope'), '');
+});
+
 test('a full ledge lets the next drop overflow', () => {
   assert.deepEqual(atmosphere.pour(0.4, 0.3, 1), {mass: 0.7, overflow: false});
   const full = atmosphere.pour(0.8, 0.3, 1);
