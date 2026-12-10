@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id);
 const native=Boolean(window.quiet);
-let previewStore={photos:[],favorites:[],history:[],rotation:0,online:false,current:null,walls:{},categories:window.QUIET_TOPICS.view(),blind:window.QUIET_TOPICS.blindFor(new Date()),screens:[],version:'0.1.3',platform:'win32'};
+let previewStore={photos:[],favorites:[],history:[],rotation:0,online:false,current:null,walls:{},effect:'auto',sound:true,weather:{ok:false,city:'',temp:null,low:null,high:null,code:null,wind:0,text:'界面预览读不到天气',suggested:'off'},categories:window.QUIET_TOPICS.view(),blind:window.QUIET_TOPICS.blindFor(new Date()),screens:[],version:'0.1.3',platform:'win32'};
 const api=window.quiet||{
  state:async()=>previewStore,
  favorite:async id=>{previewStore.favorites=previewStore.favorites.includes(id)?previewStore.favorites.filter(x=>x!==id):[...previewStore.favorites,id];return previewStore;},
@@ -10,9 +10,11 @@ const api=window.quiet||{
  search:async()=>{throw Error('Unsplash 在线图库尚未配置');},
  feedback:async()=>{throw Error('请在桌面应用中提交反馈');},
  settings:async v=>{previewStore.rotation=v;return previewStore;},
+ atmosphere:async v=>{if(v.effect!=null)previewStore.effect=v.effect;if(v.sound!=null)previewStore.sound=v.sound;return previewStore;},
+ weather:async()=>{throw Error('界面预览读不到天气');},
  checkUpdate:async()=>({current:'0.1.3',version:'0.1.3',available:false,notes:''}),
  installUpdate:async()=>{throw Error('请在桌面应用中更新');},
- open:async url=>{window.open(url,'_blank','noopener');},hide:async()=>{throw Error('界面预览模式没有系统托盘');},onUpdate:()=>{},onNotice:()=>{}
+ open:async url=>{window.open(url,'_blank','noopener');},hide:async()=>{throw Error('界面预览模式没有系统托盘');},summon:async()=>{throw Error('请在桌面应用中召唤清洁工');},onUpdate:()=>{},onNotice:()=>{},onPresence:()=>{}
 };
 let state,view='discover',category='全部',selected=null,heroId,onlinePhotos=[],page=1,pages=0,query='全部',busy=false,toastTimer,requestId=0;
 let slides=[],slide=0,slideKey='',slideTimer,fadeToken=0;
@@ -81,6 +83,29 @@ function paintVersion(){
  $('platformName').textContent=`QUIET FOR ${name}`;
  if($('versionStatus')&&state?.version)$('versionStatus').textContent=`当前版本 ${state.version}`;
 }
+function paintTools(){
+ const box=$('effectGrid');
+ if(box.dataset.ready!=='1'){
+  box.dataset.ready='1';
+  box.replaceChildren(...window.QUIET_ATMOSPHERE.choices.map(([id,label,copy])=>{const b=document.createElement('button');b.type='button';b.className='effect-card';b.dataset.effect=id;const title=document.createElement('b');title.textContent=label;const text=document.createElement('span');text.textContent=copy;b.append(title,text);b.onclick=()=>action(()=>changeAtmosphere({effect:id}));return b;}));
+ }
+ const current=state?.effect||'auto';
+ box.querySelectorAll('.effect-card').forEach(b=>{const on=b.dataset.effect===current;b.classList.toggle('on',on);b.setAttribute('aria-pressed',on?'true':'false');});
+ const weather=state?.weather||{};
+ const scene=window.QUIET_ATMOSPHERE.resolve(current,weather,new Date());
+ const range=Number.isFinite(weather.low)&&Number.isFinite(weather.high)?`今日 ${weather.low}° – ${weather.high}°。`:'';
+ $('weatherPlace').textContent=weather.city||(weather.ok?'当前位置':weather.text==='正在读取天气'?'正在读取天气':'未读到位置');
+ $('weatherText').textContent=weather.ok?`${weather.text} · 风 ${Number(weather.wind||0).toFixed(1)} m/s`:(weather.text||'正在读取天气');
+ $('weatherTemp').textContent=Number.isFinite(weather.temp)?`${weather.temp}°`:'--°';
+ $('effectNow').textContent=current==='auto'?(weather.ok?`${range}跟随天气，桌面上是${window.QUIET_ATMOSPHERE.label(scene)}。`:'还没有读到天气，可以先自己选一种特效。'):`${range}你选了${window.QUIET_ATMOSPHERE.label(current)}，桌面上是${window.QUIET_ATMOSPHERE.label(scene)}。`;
+ $('soundState').textContent=state?.sound===false?'声音关着':'声音很轻地开着';
+ $('soundToggle').textContent=state?.sound===false?'打开声音':'关闭声音';
+ $('soundToggle').setAttribute('aria-pressed',state?.sound===false?'false':'true');
+ const line={rain:'穿着雨衣雨靴，把积水清走',snow:'开着铲雪车，把积雪铲走',christmas:'扮成圣诞老人，驾麋鹿雪橇，带着礼物',leaves:'拿着扫帚，把落叶扫走',wind:'拿着掸子，把尘土掸走',haze:'拿着抹布，把雾气擦开'}[scene]||'';
+ $('cleanerState').textContent=line||'桌面安静的时候，没有要打扫的';
+ $('summonCleaner').textContent='召唤清洁工';
+}
+async function changeAtmosphere(patch){const next={effect:state.effect||'auto',sound:state.sound!==false,...patch};apply(await api.atmosphere(next));}
 function apply(s){state=s;$('favCount').textContent=s.favorites.length;$('rotation').value=String(s.rotation);$('rotationQuick').value=String(s.rotation);$('apiStatus').textContent=s.online?'在线接口已配置':'未连接 · 本地图库可正常使用';paintVersion();paintScreens();render();updateFav();}
 function card(p){
  const article=document.createElement('article');article.className='card';
@@ -92,9 +117,12 @@ function card(p){
 }
 function localDiscover(){return state.photos.filter(p=>!category||category==='全部'||category==='盲盒'||p.category===category);}
 function render(){
- const titles={discover:['给桌面，一点留白。','把喜欢的风景，留在每一次打开电脑的瞬间。','发现壁纸'],favorites:['把喜欢，留在眼前。','一份属于自己的风景收藏。','我的收藏'],history:['风景，来过的痕迹。','回看最近使用过的桌面壁纸。','最近使用'],local:['你的风景，自有天地。','导入自己的照片，在桌面上继续旅行。','本地图库']};
+ const titles={discover:['给桌面，一点留白。','把喜欢的风景，留在每一次打开电脑的瞬间。','发现壁纸'],favorites:['把喜欢，留在眼前。','一份属于自己的风景收藏。','我的收藏'],history:['风景，来过的痕迹。','回看最近使用过的桌面壁纸。','最近使用'],local:['你的风景，自有天地。','导入自己的照片，在桌面上继续旅行。','本地图库'],tools:['让天气，落在整个桌面上。','雨雪会积在程序坞和窗口边缘。可以召唤清洁工来打扫，鼠标照常能点。','工具']};
  $('heading').textContent=titles[view][0];$('subtitle').textContent=titles[view][1];$('crumb').textContent=titles[view][2];document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
- $('hero').hidden=view!=='discover';paintTabs();
+ const tools=view==='tools';
+ $('hero').hidden=view!=='discover';$('tools').hidden=!tools;$('grid').hidden=tools;$('collectionHead').hidden=tools;$('searchForm').hidden=tools;
+ if(tools){$('empty').hidden=true;$('loadMore').hidden=true;$('sourceNotice').hidden=true;paintTools();return;}
+ paintTabs();
  let photos=state.photos;
  if(view==='favorites')photos=state.favorites.map(lookup).filter(Boolean);
  else if(view==='history')photos=state.history.map(x=>lookup(x.id)).filter(Boolean);
@@ -118,6 +146,15 @@ $('import').onclick=importImages;$('emptyImport').onclick=importImages;$('hide')
 $('settingsButton').onclick=()=>$('settings').showModal();$('closeSettings').onclick=()=>$('settings').close();$('closePreview').onclick=()=>$('preview').close();
 function rotationToast(){const name={30:'30 分钟',60:'1 小时',240:'4 小时',1440:'1 天'}[state.rotation];toast(state.rotation?`已开启自动切换，每 ${name}更换一张`:'已关闭自动切换');}
 async function changeRotation(value){apply(await api.settings(Number(value)));rotationToast();}
+$('soundToggle').onclick=()=>action(()=>changeAtmosphere({sound:state.sound===false}));
+$('summonCleaner').onclick=()=>action(async()=>{
+ const scene=window.QUIET_ATMOSPHERE.resolve(state?.effect||'auto',state?.weather||{},new Date());
+ if(scene==='off'){toast('现在没什么要打扫的');return;}
+ await api.summon();
+ const arrived={rain:'清洁工穿上雨衣雨靴来了',snow:'铲雪车出发了',christmas:'圣诞老人驾着麋鹿雪橇来了',leaves:'清洁工拿着扫帚来了',wind:'清洁工拿着掸子来了',haze:'清洁工拿着抹布来了'};
+ toast(arrived[scene]||'清洁工来了');
+});
+$('weatherRefresh').onclick=()=>action(async()=>{const b=$('weatherRefresh');b.disabled=true;try{apply(await api.weather());}finally{b.disabled=false;}});
 $('rotation').onchange=e=>action(()=>changeRotation(e.target.value));
 $('rotationQuick').onchange=e=>action(()=>changeRotation(e.target.value));
 $('visitUnsplash').onclick=()=>action(()=>api.open('https://unsplash.com/?utm_source=quiet_wall&utm_medium=referral'));
